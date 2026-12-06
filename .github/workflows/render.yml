@@ -57,7 +57,7 @@ permissions:
 
 env:
   COMPOSITION: ${{ inputs.composition || 'NoorVideo08' }}
-  PACK_URL: ${{ inputs.pack_url || 'https://drive.google.com/uc?export=download&id=1yDSmsRY3b7NPbrgt4QzvdCkOJu_5WnrG' }}
+  PACK_URL: ${{ inputs.pack_url || 'https://drive.google.com/uc?export=download&id=1kSGIs9P-zl-aKGhMb7qs0N6i2X_KODIL' }}
   PACK_FILE_ID: ${{ inputs.pack_file_id || '1kSGIs9P-zl-aKGhMb7qs0N6i2X_KODIL' }}
   PACK_SHA256: ${{ inputs.pack_sha256 || 'dbad308a401ff15caeae9cb686e1b1f57e977ea5141e6682aa18192f568d88c5' }}
   LABEL: ${{ inputs.label || 'test-0-29' }}
