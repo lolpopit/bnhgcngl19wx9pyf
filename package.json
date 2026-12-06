@@ -1,0 +1,14 @@
+{
+ "name": "noor-video-08",
+ "version": "1.0.0",
+ "private": true,
+ "dependencies": {
+  "@react-three/fiber": "^9.4.2",
+  "@remotion/cli": "4.0.548",
+  "@remotion/three": "^4.0.548",
+  "react": "^19.3.1",
+  "react-dom": "^19.3.1",
+  "remotion": "4.0.548",
+  "three": "^0.180.0"
+ }
+}

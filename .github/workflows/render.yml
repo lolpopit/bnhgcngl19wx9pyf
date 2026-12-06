@@ -1,0 +1,228 @@
+name: Noor render
+
+# Renders a Noor Remotion/Three.js video on GitHub Actions (free, SwiftShader).
+#
+# TEST MODE (default): a single range 0-29. Triggered by pushing this file.
+# FULL MODE: workflow_dispatch with ranges = the 8 chunk ranges of the video,
+#   label = e.g. video-05-3d, full_run = true. The concat job then stitches
+#   all chunk artifacts into one video-only mp4.
+#
+# ASSETS: the .glb / voice / music files are NOT in this repo (the GitHub
+# connector cannot push binaries). Each run downloads the project pack zip
+# from Google Drive (anyone-with-link) and verifies its sha256 before
+# unpacking. The repo holds the source of truth: src/, package.json.
+# The pack is built from the same project with gpu-render/pack.sh.
+#
+# OUTPUT: video-only mp4 chunks (audio is mixed later by the host finish
+# script, same as the Kaggle path). Results land on the `outputs` branch
+# under outputs/<label>/ (final mp4, results.json, stills) AND as artifacts.
+
+on:
+  push:
+    paths:
+      - '.github/workflows/render.yml'
+  workflow_dispatch:
+    inputs:
+      composition:
+        description: 'Remotion composition id'
+        required: false
+        default: 'NoorVideo08'
+      pack_url:
+        description: 'Pack zip download URL (Google Drive uc link)'
+        required: false
+        default: 'https://drive.google.com/uc?export=download&id=1yDSmsRY3b7NPbrgt4QzvdCkOJu_5WnrG'
+      pack_file_id:
+        description: 'Google Drive file id of the pack zip'
+        required: false
+        default: '1yDSmsRY3b7NPbrgt4QzvdCkOJu_5WnrG'
+      pack_sha256:
+        description: 'Expected sha256 of the pack zip'
+        required: false
+        default: 'e7a2c5e3688f48cc2b6b77f2888c75e0eb5bcbba31c8b201ff658c7ff8cde354'
+      ranges:
+        description: 'JSON array of frame ranges, e.g. ["0-29"] or the 8 chunk ranges'
+        required: false
+        default: '["0-29"]'
+      label:
+        description: 'Label for outputs (folder name under outputs/)'
+        required: false
+        default: 'test-0-29'
+      full_run:
+        description: 'Full run: concat all chunks into one mp4 (true/false)'
+        required: false
+        default: 'false'
+
+permissions:
+  contents: write
+
+env:
+  COMPOSITION: ${{ inputs.composition || 'NoorVideo08' }}
+  PACK_URL: ${{ inputs.pack_url || 'https://drive.google.com/uc?export=download&id=1yDSmsRY3b7NPbrgt4QzvdCkOJu_5WnrG' }}
+  PACK_FILE_ID: ${{ inputs.pack_file_id || '1kSGIs9P-zl-aKGhMb7qs0N6i2X_KODIL' }}
+  PACK_SHA256: ${{ inputs.pack_sha256 || 'dbad308a401ff15caeae9cb686e1b1f57e977ea5141e6682aa18192f568d88c5' }}
+  LABEL: ${{ inputs.label || 'test-0-29' }}
+  FULL_RUN: ${{ inputs.full_run || 'false' }}
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        range: ${{ fromJSON(inputs.ranges || '["0-29"]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install Chrome system libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxrandr2 libgbm1 libpango-1.0-0 libasound2t64 ffmpeg unzip
+          ffmpeg -version | head -1
+          node --version
+
+      - name: Download project pack (Drive virus-scan confirm flow)
+        run: |
+          UUID=$(curl -sL "$PACK_URL" | grep -o 'name="uuid" value="[^"]*"' | sed 's/.*value="//;s/"//' | head -1)
+          if [ -z "$UUID" ]; then echo "ERROR: could not get Drive confirm uuid (pack URL or sharing changed?)"; exit 1; fi
+          echo "uuid=$UUID"
+          curl -sL --fail -o pack.zip "https://drive.usercontent.google.com/download?id=$PACK_FILE_ID&export=download&confirm=t&uuid=$UUID"
+          ls -la pack.zip
+          echo "$PACK_SHA256  pack.zip" | sha256sum -c -
+
+      - name: Unpack assets + install dependencies
+        run: |
+          unzip -q -o pack.zip 'public/*' 'manifest.json' -d .
+          ls public/meshy
+          cat manifest.json
+          npm ci
+
+      - name: Install Chrome for Testing
+        run: npx remotion browser install
+
+      - name: Render frames ${{ matrix.range }}
+        run: |
+          RANGE='${{ matrix.range }}'
+          START_F=${RANGE%-*}; END_F=${RANGE#*-}
+          FRAMES=$((END_F - START_F + 1))
+          START=$(date +%s)
+          set +e
+          npx remotion render src/index.js "$COMPOSITION" "chunk-$RANGE.mp4" --frames="$RANGE" --gl=swiftshader --chrome-mode=chrome-for-testing --concurrency=1 --timeout=600000 --mute --chromium-flags='{"no-sandbox":true,"enable-unsafe-swiftshader":true}' --overwrite > "render-$RANGE.log" 2>&1
+          RC=$?
+          set -e
+          END=$(date +%s)
+          ELAPSED=$((END-START))
+          SPF=$(awk -v e="$ELAPSED" -v f="$FRAMES" 'BEGIN {printf "%.2f", e/f}')
+          echo "range=$RANGE frames=$FRAMES seconds=$ELAPSED s_per_frame=$SPF rc=$RC"
+          if [ -f "chunk-$RANGE.mp4" ]; then
+            ffprobe -v error -show_entries format=duration,size -show_entries stream=width,height,r_frame_rate,codec_name -of default=noprint_wrappers=1 "chunk-$RANGE.mp4" || true
+          fi
+          printf '{"range":"%s","frames":%s,"seconds":%s,"s_per_frame":%s,"rc":%s}\n' "$RANGE" "$FRAMES" "$ELAPSED" "$SPF" "$RC" > "results-$RANGE.json"
+          cat "results-$RANGE.json"
+          if [ "$RC" -ne 0 ]; then echo "--- render log (tail) ---"; tail -60 "render-$RANGE.log"; exit 1; fi
+
+      - name: Upload chunk artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chunk-${{ matrix.range }}
+          path: |
+            chunk-${{ matrix.range }}.mp4
+            results-${{ matrix.range }}.json
+            render-${{ matrix.range }}.log
+          retention-days: 14
+          if-no-files-found: warn
+
+  concat:
+    needs: render
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download chunk artifacts
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: chunk-*
+          path: chunks
+          merge-multiple: true
+
+      - name: Concat + verify + publish results
+        run: |
+          set +e
+          ls -la chunks/ 2>/dev/null || echo "(no chunks dir)"
+          shopt -s nullglob
+          MP4S=(chunks/chunk-*.mp4)
+          if [ ${#MP4S[@]} -eq 0 ]; then
+            echo "ERROR: no chunk mp4s found — all render jobs failed or produced nothing"
+            mkdir -p "outputs/$LABEL"
+            printf '{"label":"%s","status":"failed","reason":"no chunk mp4s","run_id":"%s"}\n' "$LABEL" "$GITHUB_RUN_ID" > "outputs/$LABEL/results.json"
+            git config user.name "noor-render-bot"
+            git config user.email "noor-render-bot@users.noreply.github.com"
+            git fetch origin outputs 2>/dev/null || true
+            if git rev-parse --verify origin/outputs >/dev/null 2>&1; then git checkout -B outputs origin/outputs; else git checkout -B outputs; fi
+            git add "outputs/$LABEL/results.json"
+            git commit -m "results: $LABEL FAILED (run $GITHUB_RUN_ID)" || echo "nothing to commit"
+            git push origin outputs
+            exit 1
+          fi
+          # sort chunks by starting frame number
+          : > concat.txt
+          for f in "${MP4S[@]}"; do
+            START_F=$(basename "$f" | sed 's/chunk-//;s/-.*//')
+            echo "$START_F $f"
+          done | sort -n | awk '{print "file \x27" $2 "\x27"}' > concat.txt
+          cat concat.txt
+          ffmpeg -y -f concat -safe 0 -i concat.txt -c copy final.mp4
+          RC=$?
+          if [ $RC -ne 0 ]; then echo "ERROR: ffmpeg concat failed"; exit 1; fi
+          ls -la final.mp4
+          DUR=$(ffprobe -v error -show_entries format=duration -of csv=p=0 final.mp4)
+          FRAMES=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 final.mp4)
+          W=$(ffprobe -v error -select_streams v:0 -show_entries stream=width -of csv=p=0 final.mp4)
+          H=$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 final.mp4)
+          echo "final: ${DUR}s ${FRAMES} frames ${W}x${H}"
+          # stills: first and last-ish frame
+          ffmpeg -y -v error -ss 0.2 -i final.mp4 -vframes 1 still-first.png
+          LAST_T=$(awk -v d="$DUR" 'BEGIN {printf "%.2f", d-0.2}')
+          ffmpeg -y -v error -ss "$LAST_T" -i final.mp4 -vframes 1 still-last.png
+          # frame stats: mean brightness / stddev over the whole clip (black/empty frames show up here)
+          STATS=$(ffmpeg -v info -i final.mp4 -vf signalstats -f null - 2>&1 | grep -o 'YAVG[^ ]* YSTD[^ ]*' | awk '{s1+=$1; s2+=$2; n++} END {if (n>0) printf "mean_YAVG=%.1f mean_YSTD=%.1f n=%d", s1/n, s2/n, n; else print "no stats"}' || echo "stats unavailable")
+          echo "stats: $STATS"
+          # aggregate s/frame from per-range results
+          TOT_SEC=$(cat chunks/results-*.json 2>/dev/null | python3 -c "import sys,json; print(sum(json.loads(l)['seconds'] for l in sys.stdin))" 2>/dev/null || echo 0)
+          TOT_FR=$(cat chunks/results-*.json 2>/dev/null | python3 -c "import sys,json; print(sum(json.loads(l)['frames'] for l in sys.stdin))" 2>/dev/null || echo 0)
+          SPF=$(awk -v s="$TOT_SEC" -v f="$TOT_FR" 'BEGIN {if (f>0) printf "%.2f", s/f; else print 0}')
+          SHA=$(sha256sum final.mp4 | cut -d' ' -f1)
+          mkdir -p "outputs/$LABEL"
+          cat > "outputs/$LABEL/results.json" <<EOF
+          {
+            "label": "$LABEL",
+            "status": "ok",
+            "composition": "$COMPOSITION",
+            "full_run": "$FULL_RUN",
+            "ranges_rendered": ${#MP4S[@]},
+            "total_frames": $TOT_FR,
+            "total_render_seconds": $TOT_SEC,
+            "s_per_frame": $SPF,
+            "final": {"duration_s": $DUR, "frames": $FRAMES, "width": $W, "height": $H, "sha256": "$SHA"},
+            "frame_stats": "$STATS",
+            "run_id": "$GITHUB_RUN_ID",
+            "run_url": "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          }
+          EOF
+          cp final.mp4 still-first.png still-last.png "outputs/$LABEL/"
+          cat "outputs/$LABEL/results.json"
+          git config user.name "noor-render-bot"
+          git config user.email "noor-render-bot@users.noreply.github.com"
+          git fetch origin outputs 2>/dev/null || true
+          if git rev-parse --verify origin/outputs >/dev/null 2>&1; then git checkout -B outputs origin/outputs; else git checkout -B outputs; fi
+          git add "outputs/$LABEL"
+          git commit -m "results: $LABEL (run $GITHUB_RUN_ID)" || echo "nothing to commit"
+          git push origin outputs
+          echo "published to outputs/$LABEL"
