@@ -84,12 +84,18 @@ jobs:
           ffmpeg -version | head -1
           node --version
 
-      - name: Download project pack (Drive virus-scan confirm flow)
+      - name: Download project pack (Drive download, direct or virus-scan confirm)
         run: |
-          UUID=$(curl -sL "$PACK_URL" | grep -o 'name="uuid" value="[^"]*"' | sed 's/.*value="//;s/"//' | head -1)
-          if [ -z "$UUID" ]; then echo "ERROR: could not get Drive confirm uuid (pack URL or sharing changed?)"; exit 1; fi
-          echo "uuid=$UUID"
-          curl -sL --fail -o pack.zip "https://drive.usercontent.google.com/download?id=$PACK_FILE_ID&export=download&confirm=t&uuid=$UUID"
+          # Small packs download directly (no virus-scan interstitial); large
+          # ones need the confirm flow. Try direct first and check the magic.
+          curl -sL --fail -o pack.zip "$PACK_URL"
+          if ! head -c 2 pack.zip | grep -q "PK"; then
+            echo "not a zip yet — using the Drive virus-scan confirm flow"
+            UUID=$(curl -sL "$PACK_URL" | grep -o 'name="uuid" value="[^"]*"' | sed 's/.*value="//;s/"//' | head -1)
+            if [ -z "$UUID" ]; then echo "ERROR: could not get Drive confirm uuid (pack URL or sharing changed?)"; exit 1; fi
+            echo "uuid=$UUID"
+            curl -sL --fail -o pack.zip "https://drive.usercontent.google.com/download?id=$PACK_FILE_ID&export=download&confirm=t&uuid=$UUID"
+          fi
           ls -la pack.zip
           echo "$PACK_SHA256  pack.zip" | sha256sum -c -
 
