@@ -1,0 +1,62 @@
+name: noor-long-juraij-v3-e83c89
+on:
+  push:
+    branches: [noor-long-juraij-v3-e83c89]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 32
+      matrix:
+        range: ["0-428", "429-857", "858-1286", "1287-1715", "1716-2144", "2145-2573", "2574-3002", "3003-3431", "3432-3860", "3861-4289", "4290-4718", "4719-5147", "5148-5576", "5577-6005", "6006-6434", "6435-6863", "6864-7292", "7293-7721", "7722-8150", "8151-8579", "8580-9008", "9009-9437", "9438-9866", "9867-10295", "10296-10724", "10725-11153", "11154-11582", "11583-12011", "12012-12440", "12441-12869", "12870-13298", "13299-13727", "13728-14156", "14157-14585", "14586-15014", "15015-15443", "15444-15872", "15873-16301", "16302-16730", "16731-17159", "17160-17588", "17589-18017", "18018-18446", "18447-18875", "18876-19304", "19305-19733", "19734-20162", "20163-20591", "20592-21020", "21021-21449", "21450-21878", "21879-22307", "22308-22736", "22737-23165", "23166-23594", "23595-24023", "24024-24452", "24453-24881", "24882-25310", "25311-25739", "25740-26168", "26169-26597", "26598-27026", "27027-27453"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: video/package-lock.json
+      - run: timeout 200 sudo apt-get install -y -qq --no-download libnss3 libgbm1 libasound2t64 >/dev/null 2>&1 || true
+      - run: cd video && npm ci --no-audit --no-fund
+      - name: render
+        run: |
+          S=$(date +%s)
+          mkdir -p out
+          cd video && npx remotion render src/index.ts Main ../out/chunk-${{ matrix.range }}.mp4 --frames=${{ matrix.range }} --concurrency=4 --codec=h264 --crf=15 --x264-preset=slow --jpeg-quality=95 --muted --timeout=240000 --log=error
+          echo "took $(( $(date +%s) - S ))s"; ls -la ../out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chunk-${{ matrix.range }}
+          path: out/*.mp4
+          compression-level: 0
+          retention-days: 3
+  finish:
+    needs: [render]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: audio
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: chunk-*
+          path: arts
+          merge-multiple: true
+      - name: concat + mux (stream copy only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          which ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null)
+          ls arts | wc -l
+          for f in arts/chunk-*.mp4; do s=$(basename "$f" .mp4 | sed "s/chunk-//; s/-.*//"); echo "$s $f"; done | sort -n | awk '{print "file \x27" $2 "\x27"}' > list.txt
+          ffmpeg -y -v warning -f concat -safe 0 -i list.txt -c copy -an video.mp4
+          ffmpeg -y -v warning -i video.mp4 -i audio/final_audio.m4a -map 0:v:0 -map 1:a:0 -c:v copy -c:a copy -shortest -movflags +faststart noor-long-juraij-v3.mp4
+          ffprobe -v error -show_entries format=duration,size:stream=codec_name,width,height,r_frame_rate,nb_frames -of compact noor-long-juraij-v3.mp4
+          gh release create noor-long-juraij-v3-e83c89 --target noor-long-juraij-v3-e83c89 --title noor-long-juraij-v3-e83c89 --notes "Jurayj v3 final render" --prerelease -R ${{ github.repository }} || true
+          gh release upload noor-long-juraij-v3-e83c89 noor-long-juraij-v3.mp4 --clobber -R ${{ github.repository }}
