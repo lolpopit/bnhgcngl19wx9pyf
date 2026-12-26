@@ -1,0 +1,66 @@
+name: noor-1227-fish-6024
+on:
+  push:
+    branches: [noor-1227-fish-6024]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        range: ["0-45", "46-91", "92-137", "138-183", "184-229", "230-275", "276-321", "322-367", "368-413", "414-459", "460-505", "506-551", "552-597", "598-643", "644-689", "690-735", "736-781", "782-827", "828-873", "874-919", "920-965", "966-1011", "1012-1057", "1058-1103", "1104-1149", "1150-1195", "1196-1241", "1242-1287", "1288-1333", "1334-1379", "1380-1425", "1426-1471", "1472-1517", "1518-1563", "1564-1609", "1610-1655", "1656-1701", "1702-1747", "1748-1793", "1794-1820"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: timeout 200 sudo apt-get install -y -qq --no-download libnss3 libgbm1 libasound2t64 >/dev/null 2>&1 || true
+      - run: npm ci --no-audit --no-fund
+      - name: render
+        run: |
+          S=$(date +%s)
+          for try in 1 2; do
+            npx remotion render src/index.ts Sea out/chunk-${{ matrix.range }}.mp4 --frames=${{ matrix.range }} --gl=swangle --concurrency=2 --codec=h264 --crf=12 --x264-preset=slow --pixel-format=yuv420p --image-format=png --muted --timeout=300000 --log=error && break
+            echo retry $try
+          done
+          echo "took $(( $(date +%s) - S ))s"; ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chunk-${{ matrix.range }}
+          path: out/*.mp4
+          compression-level: 0
+          retention-days: 2
+  finish:
+    needs: [render]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: audio
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: chunk-*
+          path: arts
+          merge-multiple: true
+      - name: concat + mux (stream copy only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          which ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null)
+          ls arts | wc -l
+          for f in arts/chunk-*.mp4; do s=$(basename $f .mp4 | sed "s/chunk-//; s/-.*//"); echo "$s $f"; done | sort -n | awk '{print "file \x27" $2 "\x27"}' > list.txt
+          ffmpeg -y -v warning -f concat -safe 0 -i list.txt -c copy -an video.mp4
+          ffmpeg -y -v warning -i video.mp4 -i audio/final_audio.m4a -map 0:v:0 -map 1:a:0 -c:v copy -c:a copy -bsf:v h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1 -colorspace bt709 -color_primaries bt709 -color_trc bt709 -movflags +faststart noor-fish.mp4
+          ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames,codec_name,profile,pix_fmt,width,height,r_frame_rate -of compact noor-fish.mp4
+          ffprobe -v error -show_entries format=duration,size -of compact noor-fish.mp4
+          N=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 noor-fish.mp4); echo "frames $N expected 1821"; test "$N" = "1821"
+          gh release create noor-1227-fish-6024 --target noor-1227-fish-6024 --title noor-1227-fish-6024 --notes tmp --prerelease -R ${{ github.repository }} || true
+          gh release upload noor-1227-fish-6024 noor-fish.mp4 --clobber -R ${{ github.repository }}
+
