@@ -1,0 +1,66 @@
+name: run0101
+on:
+  push:
+    branches: [run0101]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        range: ["0-47", "48-95", "96-143", "144-191", "192-239", "240-287", "288-335", "336-383", "384-431", "432-479", "480-527", "528-575", "576-623", "624-671", "672-719", "720-767", "768-815", "816-863", "864-911", "912-959", "960-1007", "1008-1055", "1056-1103", "1104-1151", "1152-1199", "1200-1247", "1248-1295", "1296-1343", "1344-1391", "1392-1439", "1440-1487", "1488-1535", "1536-1583", "1584-1631", "1632-1679", "1680-1727", "1728-1775", "1776-1823", "1824-1871", "1872-1886"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: timeout 200 sudo apt-get install -y -qq --no-download libnss3 libgbm1 libasound2t64 >/dev/null 2>&1 || true
+      - run: npm ci --no-audit --no-fund
+      - name: render
+        run: |
+          S=$(date +%s)
+          for try in 1 2; do
+            npx remotion render src/index.ts Run out/chunk-${{ matrix.range }}.mp4 --frames=${{ matrix.range }} --gl=swangle --concurrency=2 --codec=h264 --crf=12 --x264-preset=slow --pixel-format=yuv420p --image-format=png --muted --timeout=300000 --log=error && break
+            echo retry $try
+          done
+          echo "took $(( $(date +%s) - S ))s"; ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chunk-${{ matrix.range }}
+          path: out/*.mp4
+          compression-level: 0
+          retention-days: 2
+  finish:
+    needs: [render]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: audio
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: chunk-*
+          path: arts
+          merge-multiple: true
+      - name: concat + mux (stream copy only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          which ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null)
+          ls arts | wc -l
+          for f in arts/chunk-*.mp4; do s=$(basename $f .mp4 | sed "s/chunk-//; s/-.*//"); echo "$s $f"; done | sort -n | awk '{print "file \x27" $2 "\x27"}' > list.txt
+          ffmpeg -y -v warning -f concat -safe 0 -i list.txt -c copy -an video.mp4
+          ffmpeg -y -v warning -i video.mp4 -i audio/final_audio.m4a -map 0:v:0 -map 1:a:0 -c:v copy -c:a copy -bsf:v h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1 -colorspace bt709 -color_primaries bt709 -color_trc bt709 -movflags +faststart run_0101.mp4
+          ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames,codec_name,profile,pix_fmt,width,height,r_frame_rate -of compact run_0101.mp4
+          ffprobe -v error -show_entries format=duration,size -of compact run_0101.mp4
+          N=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 run_0101.mp4); echo "frames $N expected 1887"; test "$N" = "1887"
+          gh release create run0101 --target run0101 --title run0101 --notes tmp --prerelease -R ${{ github.repository }} || true
+          gh release upload run0101 run_0101.mp4 --clobber -R ${{ github.repository }}
+
